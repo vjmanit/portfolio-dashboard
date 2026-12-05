@@ -1,0 +1,5 @@
+[
+ {"id": 1, "instrument": "NIFTY", "mode": "LIVE", "day": "2026-11-04", "kind": "T", "direction": "BULL", "lots": 15, "qty": 975, "reason": "EOD", "pnl_inr": 18525.0, "status": "CLOSED"},
+ {"id": 2, "instrument": "SENSEX", "mode": "LIVE", "day": "2026-11-13", "kind": "T-1", "direction": "BEAR", "lots": 20, "qty": 400, "reason": "SL", "pnl_inr": -9420.0, "status": "CLOSED"},
+ {"id": 3, "instrument": "NIFTY", "mode": "MISSED", "day": "2026-11-18", "kind": "T", "pnl_inr": 7000.0, "status": "CLOSED"}
+]

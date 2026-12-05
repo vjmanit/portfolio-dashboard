@@ -1,0 +1,8 @@
+# Never publish real portfolio data
+*backup*.json
+portfolio-backup-*.json
+monthly-returns-*.csv
+ledger-*.csv
+holdings-*.csv
+*_trades.json
+private/

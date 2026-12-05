@@ -1,0 +1,13 @@
+Client ID,XX0000
+P&L Statement for F&O from 2026-11-01 to 2026-11-30
+Summary
+Charges,8423.15
+Other Credit & Debit,0
+Realized P&L,61250
+Unrealized P&L,-4875
+
+Symbol,ISIN,Quantity,Buy Value,Sell Value,Realized P&L,Realized P&L Pct.,Previous Closing Price,Open Quantity,Open Quantity Type,Open Value,Unrealized P&L,Unrealized P&L Pct.
+NIFTY26N1124300PE,,975,52650,93600,40950,77.78,0,0,,0,0,0
+NIFTY26N1824500CE,,975,71175,49725,-21450,-30.14,0,0,,0,0,0
+SENSEX26N2081000PE,,400,36000,77750,41750,115.97,0,0,,0,0,0
+NIFTY26D0824200PE,,0,0,0,0,0,85,-650,Short,78000,-4875,-6.25

@@ -1,0 +1,7 @@
+particulars,posting_date,cost_center,voucher_type,debit,credit,net_balance
+Opening Balance,2026-10-01,,,0,0,0
+Funds added using UPI from XXXX1234,2026-10-01,,Bank Receipts,0,800000,800000
+Net obligation for Equity F&O,2026-10-08,NSE-FO,Book Voucher,12500.5,0,787499.5
+Funds transferred back as part of quarterly settlement,2026-10-03,,Bank Payments,50000,0,737499.5
+Funds added using Netbanking,2026-11-17,,Bank Receipts,0,200000,937499.5
+Payout of funds,2026-11-28,,Bank Payments,100000,0,837499.5
