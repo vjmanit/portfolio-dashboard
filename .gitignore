@@ -6,3 +6,4 @@ ledger-*.csv
 holdings-*.csv
 *_trades.json
 private/
+zerodha-sync-*.json

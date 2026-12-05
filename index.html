@@ -592,7 +592,7 @@ function dAccounts() {
    <label>Account name<input name="name" required placeholder="e.g. Self – Zerodha" value="${esc(e ? e.name : '')}"></label>
    <label>Owner<input name="owner" placeholder="who holds the account" value="${esc(e ? e.owner : '')}"></label>
    <label>Broker<input name="broker" value="${esc(e ? e.broker : 'Zerodha')}"></label>
-   <label>Reference (optional)<input name="ref" placeholder="last 3 of client ID" value="${esc(e ? e.ref : '')}"></label>
+   <label>Kite client ID (optional)<input name="ref" placeholder="matches sync files to this account" value="${esc(e ? e.ref : '')}"></label>
    <button class="btn primary" type="submit">${e ? 'Save changes' : 'Add account'}</button>${e ? '<button class="btn" type="button" data-act="canceledit">Cancel</button>' : ''}</form>
    <div class="note">Tip: add one entry per demat account. Use the menu at the top to see one account or all of them combined.</div></div>`;
   return h;
@@ -716,6 +716,7 @@ const KINDS = {
   flows: { label: 'Money in/out (template)', f: { date: ['date', 'transactiondate'], amount: ['amount', 'amt', 'netamount'], note: ['note', 'notes', 'remarks', 'description'], account: ACCF }, req: ['date', 'amount'] },
   monthend: { label: 'Month-end values (template)', f: { month: ['month', 'monthend'], value: ['value', 'accountvalue', 'totalvalue'], ufo: ['unrealfo', 'unrealisedfo', 'unrealizedfo'], ueq: ['unrealeq', 'unrealisedeq', 'unrealizedeq'], umf: ['unrealmf', 'unrealisedmf', 'unrealizedmf'], account: ACCF }, req: ['month'] },
   botjson: { label: 'Bot trade log (JSON, closed live trades)', f: {}, req: [] },
+  kitesync: { label: 'Zerodha sync file (holdings, funds, positions of all accounts)', f: {}, req: [] },
 };
 function parseCSV(text) {
   text = text.replace(/^﻿/, ''); const rows = []; let row = [], f = '', q = false;
@@ -744,7 +745,7 @@ function detectKind(hk) {
   if (has('segment', 'seg') && has('date')) return 'pnl';
   if (has('amount') && has('date')) return 'flows';
   let best = 'flows', bs = -1;
-  for (const k in KINDS) { if (k === 'botjson') continue; const sc = KINDS[k].req.filter(f => KINDS[k].f[f].some(s => H.has(s))).length / KINDS[k].req.length; if (sc > bs) { bs = sc; best = k; } }
+  for (const k in KINDS) { if (k === 'botjson' || k === 'kitesync') continue; const sc = KINDS[k].req.filter(f => KINDS[k].f[f].some(s => H.has(s))).length / KINDS[k].req.length; if (sc > bs) { bs = sc; best = k; } }
   return best;
 }
 function autoMap(kind, hk) {
@@ -789,10 +790,38 @@ function accFromCell(v) {
   const a = S.accounts.find(a => a.id === v || a.name.toLowerCase() === s || (a.owner || '').toLowerCase() === s || (a.ref && a.ref.toLowerCase() === s));
   return a ? a.id : undefined;
 }
+function accByCid(cid) {
+  const C = String(cid || '').trim().toUpperCase(); if (!C) return null;
+  const exact = S.accounts.find(a => (a.ref || '').trim().toUpperCase() === C); if (exact) return exact.id;
+  const tail = S.accounts.filter(a => { const r = (a.ref || '').trim().toUpperCase(); return r.length >= 3 && C.endsWith(r); });
+  return tail.length === 1 ? tail[0].id : null;
+}
 function buildImport() {
   const I = IMP; if (!I) return;
   const out = { flows: [], pnl: [], holdings: [], positions: [], txns: [], vals: [], marks: [], errors: [], skipped: 0, notes: [] };
   const defA = I.acc;
+  if (I.kind === 'kitesync') {
+    const asof = pdate(I.sync.asof) || today(); out.newAccs = []; out.replace = []; out.setRef = [];
+    for (const a of I.sync.accounts || []) {
+      const cid = String(a.client_id || '').trim(); let acc = I.amap[cid];
+      if (acc === 'skip') continue;
+      if (acc === 'new') { acc = 'k' + cid; out.newAccs.push({ id: acc, name: a.name || cid, owner: a.owner || '', broker: 'Zerodha', ref: cid }); }
+      else { const ex = S.accounts.find(x => x.id === acc); if (ex && !(ex.ref || '').trim()) out.setRef.push([acc, cid]); }
+      out.replace.push(acc);
+      const bd = new Map(S.holdings.filter(h => h.acc === acc && h.buydate).map(h => [h.type + '|' + h.sym.toUpperCase(), h.buydate]));
+      let nEq = 0, nMf = 0;
+      for (const h of a.holdings || []) { const q = num(h.qty), av = num(h.avg), lt = num(h.ltp), type = h.type === 'MF' ? 'MF' : 'EQ';
+        if (!h.sym || !ok(q) || !ok(av) || !ok(lt) || q <= 0) { out.skipped++; continue; }
+        out.holdings.push({ acc, type, sym: h.sym, qty: q, avg: av, ltp: lt, buydate: bd.get(type + '|' + h.sym.toUpperCase()) || '', asof }); type === 'MF' ? nMf++ : nEq++; }
+      for (const p of a.positions || []) { const q = num(p.qty), av = num(p.avg), lt = num(p.ltp);
+        if (!p.sym || !ok(q) || !ok(av) || !ok(lt) || q === 0) { out.skipped++; continue; }
+        out.positions.push({ acc, sym: p.sym, qty: q, avg: av, ltp: lt, asof }); }
+      const eqf = (a.funds || {}).equity, cf = (a.funds || {}).commodity;
+      out.notes.push(`${a.name || cid} (${cid}): ${nEq} stocks/ETFs, ${nMf} funds, ${(a.positions || []).length} open positions` + (eqf ? ` · Zerodha funds available ${inr(eqf.net)}${cf && cf.net ? ' + commodity ' + inr(cf.net) : ''}` : ''));
+    }
+    out.notes.push(`Prices as of ${dL(asof)}. Buy dates and past P&L are not in the API: import each account's Console tradebook, ledger and P&L once for XIRR and monthly returns.`);
+    I.out = out; return;
+  }
   if (I.kind === 'botjson') {
     for (const r of I.json) {
       if (!r || r.status !== 'CLOSED' || (r.mode && r.mode !== 'LIVE')) { out.skipped++; continue; }
@@ -857,14 +886,15 @@ function dImport() {
   let h = `<div class="card"><h3>Import a file</h3>
    <form class="form" onsubmit="return false"><label>Into account<select id="impAcc">${accOpts(IMP ? IMP.acc : defAcc())}</select></label>
    <label>File (.csv or bot .json)<input type="file" id="impFile" accept=".csv,.json,.txt,text/csv,application/json"></label></form>
-   <p class="small muted" style="margin-top:10px">Files are read in this browser only. Zerodha files that work: <b>Console → Funds → Statement</b> (ledger, for money in/out), <b>Console → Reports → P&amp;L</b> (one month at a time; F&amp;O and equity), <b>Console → Reports → Tradebook</b> (stocks and Coin funds), <b>Kite → Holdings → Download</b>, Coin holdings, and the bot trade logs (<code>*_trades.json</code>).</p></div>`;
+   <p class="small muted" style="margin-top:10px">Files are read in this browser only. Zerodha files that work: <b>Console → Funds → Statement</b> (ledger, for money in/out), <b>Console → Reports → P&amp;L</b> (one month at a time; F&amp;O and equity), <b>Console → Reports → Tradebook</b> (stocks and Coin funds), <b>Kite → Holdings → Download</b>, Coin holdings, the bot trade logs (<code>*_trades.json</code>), and the sync file from <code>tools/zerodha_sync.py</code> (all accounts' holdings, funds and positions in one go).</p></div>`;
   if (IMP) {
     const I = IMP, K = KINDS[I.kind], o = I.out;
     h += `<div class="card"><h3>${esc(I.name)}</h3><div class="form">
-     <label>File type<select data-act="impkind">${Object.entries(KINDS).filter(([k]) => (k === 'botjson') === !!I.json).map(([k, v]) => `<option value="${k}" ${k === I.kind ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
+     <label>File type<select data-act="impkind">${Object.entries(KINDS).filter(([k]) => I.sync ? k === 'kitesync' : k !== 'kitesync' && (k === 'botjson') === !!I.json).map(([k, v]) => `<option value="${k}" ${k === I.kind ? 'selected' : ''}>${v.label}</option>`).join('')}</select></label>
      ${I.kind === 'pnlstmt' ? `<label>P&amp;L is for month<input type="month" data-act="impmonth" value="${I.month}"></label>${I.charges ? `<label class="check"><input type="checkbox" data-act="impch" ${I.useCh ? 'checked' : ''}>Include charges ${inr(I.charges)}</label>` : ''}` : ''}
      ${['holdings', 'tradebook'].includes(I.kind) ? `<label>Treat as<select data-act="imphtype"><option value="auto" ${I.htype === 'auto' ? 'selected' : ''}>Auto-detect</option><option value="EQ" ${I.htype === 'EQ' ? 'selected' : ''}>Stocks / ETFs</option><option value="MF" ${I.htype === 'MF' ? 'selected' : ''}>Mutual funds</option></select></label>` : ''}
     </div>`;
+    if (I.sync) h += `<div class="form" style="margin-top:12px">${(I.sync.accounts || []).map(a => { const c = String(a.client_id || ''); return `<label>${esc(a.name || c)} · ${esc(c)}<select data-act="impamap" data-cid="${esc(c)}"><option value="new" ${I.amap[c] === 'new' ? 'selected' : ''}>Add as a new account</option>${S.accounts.map(x => `<option value="${x.id}" ${I.amap[c] === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}<option value="skip" ${I.amap[c] === 'skip' ? 'selected' : ''}>Don't import</option></select></label>`; }).join('')}</div>`;
     if (!I.json) {
       h += `<details style="margin-top:12px" ${K.req.some(f => !(I.map[f] >= 0)) ? 'open' : ''}><summary class="small" style="cursor:pointer">Column matching (header found on row ${I.hdr + 1})</summary><div class="form" style="margin-top:10px">` +
         Object.keys(K.f).map(f => `<label>${f}${K.req.includes(f) ? ' *' : ''}<select data-act="impmap" data-f="${f}"><option value="-1">—</option>${I.head.map((c, i) => `<option value="${i}" ${I.map[f] === i ? 'selected' : ''}>${esc(c || '(col ' + (i + 1) + ')')}</option>`).join('')}</select></label>`).join('') + '</div></details>';
@@ -878,6 +908,7 @@ function dImport() {
       const prev = [...o.flows.map(x => [dL(x.date), 'Money ' + (x.amt > 0 ? 'in' : 'out'), inrS(x.amt), x.note]), ...o.pnl.map(x => [dL(x.date), SEGN[x.seg] + ' P&L', inrS(x.amt), (x.charges ? 'charges ' + inr(x.charges) + ' · ' : '') + x.note]), ...o.holdings.map(x => [x.type, x.sym, nf2.format(x.qty) + ' @ ' + nf2.format(x.avg), 'price ' + nf2.format(x.ltp)]), ...o.positions.map(x => ['F&O', x.sym, nf2.format(x.qty) + ' @ ' + nf2.format(x.avg), 'LTP ' + x.ltp]), ...o.txns.map(x => [dL(x.date), x.sym, x.side + ' ' + nf2.format(x.qty), '@ ' + nf2.format(x.price)]), ...o.vals.map(x => [ymL(x.month), 'Account value', inr(x.value), '']), ...o.marks.map(x => [ymL(x.month), 'Unrealised ' + SEGN[x.seg], inrS(x.unreal), ''])];
       if (prev.length) h += `<table><tbody>${prev.slice(0, 8).map(r => `<tr>${r.map((c, i) => `<td class="${i === 2 ? 'num' : ''}">${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>${prev.length > 8 ? `<div class="small muted">…and ${prev.length - 8} more</div>` : ''}`;
       if (o.notes.length) h += `<div class="note">${o.notes.map(esc).join('<br>')}</div>`;
+      if (I.kind === 'kitesync') h += `<div class="note warn">This replaces all holdings and open positions of the accounts above with the ones in the file${o.newAccs.length ? `, and adds ${o.newAccs.length} new account${o.newAccs.length > 1 ? 's' : ''}` : ''}.</div>`;
       if (I.kind === 'holdings' || I.kind === 'positions') h += `<div class="note warn">This replaces the current ${I.kind === 'positions' ? 'F&O positions' : 'holdings of the same type'} in the account(s) in the file.</div>`;
       if (o.errors.length) h += `<div class="note warn">${o.errors.slice(0, 5).map(esc).join('<br>')}</div>`;
       h += `<div class="row" style="margin-top:12px"><button class="btn primary" data-act="impgo" ${prev.length ? '' : 'disabled'}>Import</button><button class="btn" data-act="impcancel">Cancel</button></div>`;
@@ -918,6 +949,9 @@ function rebuildTB(acc) {
 }
 function commitImport() {
   const I = IMP, o = I.out, bid = uid(); let count = 0;
+  for (const a of o.newAccs || []) if (!S.accounts.some(x => x.id === a.id)) S.accounts.push(a);
+  for (const [id, cid] of o.setRef || []) { const a = S.accounts.find(x => x.id === id); if (a) a.ref = cid; }
+  if (o.replace) { const kill = new Set(o.replace); S.holdings = S.holdings.filter(h => !kill.has(h.acc)); S.positions = S.positions.filter(h => !kill.has(h.acc)); }
   const accs = new Set([...o.flows, ...o.pnl, ...o.holdings, ...o.positions, ...o.txns, ...o.vals, ...o.marks].map(x => x.acc));
   if (o.holdings.length) { const kill = new Set(o.holdings.map(h => h.acc + '|' + h.type)); S.holdings = S.holdings.filter(h => !kill.has(h.acc + '|' + h.type)); }
   if (o.positions.length) { const kill = new Set(o.positions.map(h => h.acc)); S.positions = S.positions.filter(h => !kill.has(h.acc)); }
@@ -933,6 +967,10 @@ async function readImport(file) {
   if (/\.json$/i.test(file.name) || /^\s*[\[{]/.test(text)) {
     let j; try { j = JSON.parse(text); } catch (e) { toast('Not valid JSON'); return; }
     if (j && j.accounts && j.flows) { toast('That looks like a backup. Use Backup & lock → Restore.'); return; }
+    if (j && j.format === 'pfdash-zerodha-sync') {
+      const amap = {}; for (const a of j.accounts || []) { const c = String(a.client_id || ''); amap[c] = accByCid(c) || 'new'; }
+      IMP = { name: file.name, acc, kind: 'kitesync', json: [], sync: j, amap, map: {} }; buildImport(); render(); return;
+    }
     const arr = Array.isArray(j) ? j : Object.values(j).find(Array.isArray) || [];
     IMP = { name: file.name, acc, kind: 'botjson', json: arr, map: {} };
   } else {
@@ -1092,6 +1130,7 @@ document.addEventListener('change', async e => {
   if (t.id === 'impFile' && t.files[0]) { await readImport(t.files[0]); return; }
   if (t.id === 'impAcc' && IMP) { IMP.acc = t.value; buildImport(); render(); return; }
   if (a === 'impkind') { IMP.kind = t.value; if (!IMP.json) IMP.map = autoMap(IMP.kind, IMP.hk); buildImport(); render(); }
+  if (a === 'impamap') { IMP.amap[t.dataset.cid] = t.value; buildImport(); render(); }
   if (a === 'impmap') { IMP.map[t.dataset.f] = +t.value; buildImport(); render(); }
   if (a === 'impmonth') { IMP.month = t.value; buildImport(); render(); }
   if (a === 'impch') { IMP.useCh = t.checked; buildImport(); render(); }

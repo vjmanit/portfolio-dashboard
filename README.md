@@ -36,11 +36,33 @@ The free GitHub plan serves Pages only from a **public** repository. That is fin
 ```powershell
 cd portfolio-dashboard
 git init
-git add index.html manifest.webmanifest sw.js icon-192.png icon-512.png README.md VERIFY.md verify.py samples .gitignore
+git add index.html manifest.webmanifest sw.js icon-192.png icon-512.png README.md VERIFY.md verify.py samples tools .gitignore
 git commit -m "Portfolio dashboard"
 gh repo create portfolio-dashboard --public --source . --push
 gh api -X POST repos/{owner}/portfolio-dashboard/pages -f "source[branch]=main" -f "source[path]=/"
 ```
+
+## Sync all Zerodha accounts in one go
+
+`tools/zerodha_sync.py` reads every account your trading bots are logged in to, through Kite Connect. It uses the API keys and daily access tokens already in the bot's `config.py` (`KITE_API_KEY` / `KITE_ACCESS_TOKEN` and each `KITE_<NAME>_API_KEY` / `KITE_<NAME>_ACCESS_TOKEN`). It only reads: it never logs in, places orders or edits the config.
+
+```powershell
+python tools\zerodha_sync.py --config path\to\your-bot\config.py --out $HOME\Documents
+```
+
+Run it after the bots' daily login (the tokens expire each morning), on the machine where they log in. It writes `zerodha-sync-YYYY-MM-DD.json`, which holds each account's:
+- stock/ETF holdings
+- Coin mutual funds
+- open F&O/MCX positions (MCX lots converted to units)
+- available funds
+
+Import that file under **Data → Import**:
+- The first time, choose which dashboard account each Kite client ID belongs to. The app then remembers the ID.
+- Every later sync replaces those accounts' holdings and open positions.
+
+The Kite API has no history: no money in/out, past P&L or buy dates. Import each account's Console ledger, P&L and tradebook once (see below), then use the sync for current holdings and prices.
+
+The sync file contains your real holdings. Keep it on your own devices; `.gitignore` blocks `zerodha-sync-*.json`.
 
 ## Importing from Zerodha
 
