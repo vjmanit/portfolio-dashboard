@@ -60,6 +60,13 @@ Import that file under **Data → Import**:
 - The first time, choose which dashboard account each Kite client ID belongs to. The app then remembers the ID.
 - Every later sync replaces those accounts' holdings and open positions.
 
+**Returns page (monthly F&O and equity against NIFTY 50).** Add these options to fill it:
+- `--history`: month-end prices of stocks/ETFs and NIFTY 50 for the last 14 months (Kite).
+- `--pnl-history <file>`: a bot server's nightly F&O P&L file, read as daily F&O P&L (default `~/claude/trade_executor/data/pnl_history.json`).
+- `--bot-trades CLIENTID=<file>`: closed bot trades, used for days before the nightly file starts.
+- `--mf-nav`: month-end mutual-fund NAVs from public AMFI / mfapi.in data. Only scheme codes are requested.
+- `--merge <file>`: add accounts from a sync file made on another machine, so one file covers every account.
+
 The Kite API has no history: no money in/out, past P&L or buy dates. Import each account's Console ledger, P&L and tradebook once (see below), then use the sync for current holdings and prices.
 
 The sync file contains your real holdings. Keep it on your own devices; `.gitignore` blocks `zerodha-sync-*.json`.
