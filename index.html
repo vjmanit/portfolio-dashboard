@@ -454,7 +454,7 @@ const accDot = id => `<span class="dot" style="background:var(${accColor(id)})">
 
 
 /* ================= returns: monthly F&O + equity vs NIFTY (from the Zerodha sync file) ================= */
-let RRANGE = 'all', RSER = { tot: true, fno: true, eq: true, nifty: true }, RMONTH = null;
+let RRANGE = 'fy', RSER = { tot: true, fno: true, eq: true, nifty: true }, RMONTH = null;
 const RSERIES = [
   { k: 'tot', name: 'Total portfolio', color: '--c1' },
   { k: 'fno', name: 'F&O', color: '--c2' },
@@ -463,29 +463,38 @@ const RSERIES = [
 ];
 const prevYM = m => { let [y, mo] = m.split('-').map(Number); mo--; if (!mo) { y--; mo = 12; } return y + '-' + pad(mo); };
 const nextYM = m => { let [y, mo] = m.split('-').map(Number); mo++; if (mo > 12) { y++; mo = 1; } return y + '-' + pad(mo); };
-const SEGL = { nifty: 'Nifty', sensex: 'Sensex', commodity: 'MCX', eq_other: 'Other F&O' };
+const SEGL = { nifty: 'Nifty', sensex: 'Sensex', commodity: 'MCX', eq_other: 'Other F&O', fo_stmt: 'Console P&L' };
 const fnoNet = r => { let t = 0; for (const k in r) if (!['date', 'charges', 'src', 'acc'].includes(k)) t += +r[k] || 0; return t - (+r.charges || 0); };
 const pctS = (x, d = 2) => pct(x, d);
+function fyStart(ym) { const y = +ym.slice(0, 4), m = +ym.slice(5); return (m >= 4 ? y : y - 1) + '-04'; }
 function returnsData(ids) {
   const F = S.feed || {}, A = F.acc || {}, has = ids.filter(id => A[id]);
   if (!has.length) return null;
   const asofM = (F.asof || today()).slice(0, 7), bench = (F.bench || {})['NIFTY 50'] || {};
   const H = S.holdings.filter(h => has.includes(h.acc));
   const px = (h, m) => m === asofM ? h.ltp : (h.mpx || {})[m];
-  const days = has.flatMap(id => (A[id].fno || []).map(r => ({ ...r, acc: id }))).sort((a, b) => a.date.localeCompare(b.date));
-  let first = days.length ? days[0].date.slice(0, 7) : asofM;
-  if (!days.length) for (let i = 0; i < 11; i++) first = prevYM(first);
+  // F&O per account and month: an imported Console / hand-entered P&L for that month wins (Zerodha's own figure);
+  // otherwise the daily P&L from the bot servers' nightly reports.
+  const loaded = {}; for (const p of S.pnl) if (p.seg === 'FO' && p.src !== 'tradebook' && has.includes(p.acc)) { const k = p.acc + '|' + p.date.slice(0, 7); (loaded[k] = loaded[k] || []).push(p); }
+  const feedDays = has.flatMap(id => (A[id].fno || []).map(r => ({ ...r, acc: id })));
+  let first = fyStart(asofM); for (const r of feedDays) if (r.date.slice(0, 7) < first) first = r.date.slice(0, 7);
+  for (const k in loaded) { const m = k.split('|')[1]; if (m < first) first = m; }
   const months = []; for (let m = first; m <= asofM; m = nextYM(m)) months.push(m);
   const cash = has.reduce((s, id) => s + (+A[id].cash || 0), 0);
   const rows = months.map(m => {
-    const dm = days.filter(r => r.date.slice(0, 7) === m), segs = {}; let charges = 0;
-    for (const r of dm) { for (const k in r) if (!['date', 'charges', 'src', 'acc'].includes(k)) segs[k] = (segs[k] || 0) + (+r[k] || 0); charges += +r.charges || 0; }
-    const fno = dm.reduce((s, r) => s + fnoNet(r), 0);
+    const segs = {}, src = {}, missing = []; let charges = 0, fno = 0; const dm = [];
+    for (const id of has) {
+      const L = loaded[id + '|' + m], fd = feedDays.filter(r => r.acc === id && r.date.slice(0, 7) === m);
+      if (L) { src[id] = 'console'; for (const p of L) { fno += p.amt - (p.charges || 0); charges += p.charges || 0; segs.fo_stmt = (segs.fo_stmt || 0) + p.amt; } }
+      else if (fd.length) { src[id] = fd.some(r => r.src === 'bot') ? 'bot' : 'report'; for (const r of fd) { dm.push(r); fno += fnoNet(r); charges += +r.charges || 0; for (const k in r) if (!['date', 'charges', 'src', 'acc'].includes(k)) segs[k] = (segs[k] || 0) + (+r[k] || 0); } }
+      else missing.push(id);
+    }
     let v0 = 0, v1 = 0; const mov = [];
     for (const h of H) { const a = px(h, prevYM(m)), b = px(h, m); if (ok(a) && ok(b)) { v0 += h.qty * a; v1 += h.qty * b; mov.push({ h, pl: h.qty * (b - a), r: b / a - 1 }); } }
-    const eqPL = v1 - v0, base = v0 + cash, n0 = bench[prevYM(m)], n1 = bench[m];
-    return { m, days: dm, segs, charges, fno, eqPL, v0, v1, base, mov, bot: dm.some(r => r.src === 'bot'), sofar: m === asofM,
-      fnoP: base > 0 ? fno / base : null, eqP: v0 > 0 ? eqPL / v0 : null, totP: base > 0 ? (fno + eqPL) / base : null,
+    const eqPL = v1 - v0, base = v0 + cash, n0 = bench[prevYM(m)], n1 = bench[m], noFno = missing.length === has.length;
+    return { m, days: dm.sort((a, b) => a.date.localeCompare(b.date)), segs, charges, fno, src, missing, noFno, eqPL, v0, v1, base, mov,
+      bot: Object.values(src).includes('bot'), sofar: m === asofM,
+      fnoP: base > 0 && !noFno ? fno / base : null, eqP: v0 > 0 ? eqPL / v0 : null, totP: base > 0 ? (fno + eqPL) / base : null,
       nifty: ok(n0) && ok(n1) ? n1 / n0 - 1 : null };
   });
   const eqNow = H.reduce((s, h) => s + h.qty * h.ltp, 0);
@@ -515,7 +524,7 @@ function renderReturns() {
   const ids = scopeIds(), D = S.accounts.length ? returnsData(ids) : null;
   let h = `<h2>Returns · ${esc(scopeName())}</h2>`;
   if (!D) return h + `<div class="card empty">No synced data for ${MSCOPE === 'all' ? 'these accounts' : 'this account'} yet.<br>Import the weekly <b>zerodha-sync-….json</b> file under <b>Data → Import</b> to see monthly F&amp;O and equity returns against NIFTY 50.<br><br><button class="btn primary" data-act="goto" data-tab="data" data-sub="import">Import a sync file</button></div>`;
-  const N = { '3m': 3, '6m': 6, '12m': 12 }[RRANGE], R = N ? D.rows.slice(-N) : D.rows;
+  const N = { '3m': 3, '6m': 6, '12m': 12 }[RRANGE], fy = fyStart(D.rows[D.rows.length - 1].m), R = RRANGE === 'fy' ? D.rows.filter(r => r.m >= fy) : N ? D.rows.slice(-N) : D.rows;
   if (!RMONTH || !R.some(r => r.m === RMONTH)) RMONTH = R[R.length - 1].m;
   const chain = k => { let g = 1; return R.map(r => ok(r[k]) ? (g *= 1 + r[k]) - 1 : (R.indexOf(r) ? g - 1 : null)); };
   const cum = { tot: chain('totP'), fno: chain('fnoP'), eq: chain('eqP'), nifty: chain('nifty') };
@@ -523,7 +532,9 @@ function renderReturns() {
   const beat = R.filter(r => ok(r.totP) && ok(r.nifty) && r.totP > r.nifty).length, cmp = R.filter(r => ok(r.totP) && ok(r.nifty)).length;
   const span = `${ymS(R[0].m)} – ${ymS(R[R.length - 1].m)}`;
   if (D.missing.length) h += `<div class="note warn">No synced data yet for ${D.missing.map(id => esc(accName(id))).join(', ')}: ${D.missing.length > 1 ? 'they are' : 'it is'} left out below.</div>`;
-  h += `<div class="rhead"><div class="seg" role="group" aria-label="Period">${[['3m', '3M'], ['6m', '6M'], ['12m', '12M'], ['all', 'All']].map(([k, l]) => `<button class="${RRANGE === k ? 'on' : ''}" data-act="rrange" data-r="${k}">${l}</button>`).join('')}</div><span class="small muted">Prices as of ${dL(D.asof)}</span></div>`;
+  h += `<div class="rhead"><div class="seg" role="group" aria-label="Period">${[['3m', '3M'], ['6m', '6M'], ['fy', 'FY ' + fyStart(D.rows[D.rows.length - 1].m).slice(2, 4) + '–' + (+fyStart(D.rows[D.rows.length - 1].m).slice(2, 4) + 1)], ['12m', '12M'], ['all', 'All']].map(([k, l]) => `<button class="${RRANGE === k ? 'on' : ''}" data-act="rrange" data-r="${k}">${l}</button>`).join('')}</div><span class="small muted">Prices as of ${dL(D.asof)}</span></div>`;
+  const miss = {}; for (const r of R) for (const id of r.missing) (miss[id] = miss[id] || []).push(r.m);
+  if (Object.keys(miss).length) h += `<div class="note warn"><b>F&amp;O P&amp;L not loaded</b> for ${Object.entries(miss).map(([id, ms]) => `${esc(accName(id))} (${ms.length > 2 ? ymS(ms[0]) + ' – ' + ymS(ms[ms.length - 1]) : ms.map(ymS).join(', ')})`).join(', ')}. Those months count F&amp;O as zero. If the account traded F&amp;O then, download <b>Console → Reports → P&amp;L</b> (F&amp;O, one month per file) and import it under <b>Data → Import</b>.</div>`;
   h += `<div class="grid kpis">
     <div class="card kpi"><div class="lbl">Value now</div><div class="val">${cr(D.value)}</div><div class="sub">holdings ${cr(D.eqNow)} · cash ${cr(D.cash)}</div></div>
     <div class="card kpi"><div class="lbl">Total return · ${span}</div><div class="val ${clsP(last('tot'))}">${pct(last('tot'))}</div><div class="sub">NIFTY 50 ${pct(last('nifty'))} · <b class="${clsP(last('tot') - last('nifty'))}">${pct(last('tot') - last('nifty'))}</b> vs NIFTY</div></div>
@@ -539,7 +550,7 @@ function renderReturns() {
   h += `<div class="card"><h3>Monthly return</h3>${chips}${groupedBars(labels, on.map(s => ({ name: s.name, color: s.color, dash: s.dash, vals: R.map(r => r[KEY[s.k]]) })), { sel: RMONTH, note: i => (R[i].sofar ? ' <span class="muted">(so far)</span>' : '') + (R[i].bot ? ' <span class="muted">*</span>' : '') })}</div>`;
   // month table
   h += `<div class="card"><h3>Month by month</h3><table><thead><tr><th>Month</th><th class="num">F&amp;O P&amp;L</th><th class="num">F&amp;O</th><th class="num">Equity P&amp;L</th><th class="num">Equity</th><th class="num">Total</th><th class="num">NIFTY 50</th><th class="num">vs NIFTY</th></tr></thead><tbody>`;
-  for (const r of [...R].reverse()) h += `<tr data-act="rmonth" data-m="${r.m}" class="${r.m === RMONTH ? 'sel' : ''}"><td>${ymS(r.m)}${r.sofar ? '<span class="tag">so far</span>' : ''}${r.bot ? ' *' : ''}</td><td class="num ${cls(r.fno)}">${crS(r.fno)}</td><td class="num ${clsP(r.fnoP)}">${pct(r.fnoP)}</td><td class="num ${cls(r.eqPL)}">${crS(r.eqPL)}</td><td class="num ${clsP(r.eqP)}">${pct(r.eqP)}</td><td class="num ${clsP(r.totP)}"><b>${pct(r.totP)}</b></td><td class="num ${clsP(r.nifty)}">${pct(r.nifty)}</td><td class="num ${clsP(r.totP - r.nifty)}">${ok(r.totP) && ok(r.nifty) ? pct(r.totP - r.nifty) : '—'}</td></tr>`;
+  for (const r of [...R].reverse()) h += `<tr data-act="rmonth" data-m="${r.m}" class="${r.m === RMONTH ? 'sel' : ''}"><td>${ymS(r.m)}${r.sofar ? '<span class="tag">so far</span>' : ''}${r.bot ? ' *' : ''}${r.missing.length ? `<span class="tag" title="F&amp;O not loaded: ${esc(r.missing.map(accName).join(', '))}">F&amp;O ${r.noFno ? 'missing' : 'partial'}</span>` : ''}</td><td class="num ${cls(r.fno)}">${r.noFno ? '—' : crS(r.fno)}</td><td class="num ${clsP(r.fnoP)}">${pct(r.fnoP)}</td><td class="num ${cls(r.eqPL)}">${crS(r.eqPL)}</td><td class="num ${clsP(r.eqP)}">${pct(r.eqP)}</td><td class="num ${clsP(r.totP)}"><b>${pct(r.totP)}</b></td><td class="num ${clsP(r.nifty)}">${pct(r.nifty)}</td><td class="num ${clsP(r.totP - r.nifty)}">${ok(r.totP) && ok(r.nifty) ? pct(r.totP - r.nifty) : '—'}</td></tr>`;
   h += `</tbody></table>${R.some(r => r.bot) ? '<div class="small muted" style="margin-top:8px">* includes days before that account\'s nightly broker report started: bot trades only, charges estimated.</div>' : ''}</div>`;
   h += renderMonthDetail(D, ids);
   h += `<details class="card"><summary style="cursor:pointer;font-weight:600">How these are worked out</summary><div class="small" style="margin-top:8px;line-height:1.6">
@@ -559,8 +570,10 @@ function renderMonthDetail(D, ids) {
   // daily F&O
   const byDay = {}; for (const d of r.days) { const o = byDay[d.date] = byDay[d.date] || { net: 0, segs: {}, ch: 0, bot: false, acc: {} }; const n = fnoNet(d); o.net += n; o.ch += +d.charges || 0; o.bot = o.bot || d.src === 'bot'; o.acc[d.acc] = (o.acc[d.acc] || 0) + n; for (const k in SEGL) if (d[k]) o.segs[k] = (o.segs[k] || 0) + d[k]; }
   const dl = Object.keys(byDay).sort();
+  const srcNote = Object.entries(r.src).filter(([, v]) => v === 'console').map(([id]) => accName(id));
+  if (srcNote.length || r.missing.length) h += `<div class="small muted" style="margin-top:10px">${srcNote.length ? `F&amp;O for ${esc(srcNote.join(', '))} from the imported Console P&amp;L (no daily split). ` : ''}${r.missing.length ? `No F&amp;O P&amp;L loaded for ${esc(r.missing.map(accName).join(', '))}.` : ''}</div>`;
   if (dl.length) h += `<h3 style="margin-top:16px">F&amp;O P&amp;L by day</h3>` + barChart(dl, dl.map(d => byDay[d].net), j => { const o = byDay[dl[j]]; return `<b>${dL(dl[j])}</b>${o.bot ? ' <span class="muted">(bot only)</span>' : ''}<br>Net <b>${inrS(o.net)}</b><br>` + Object.entries(o.segs).map(([k, v]) => `${SEGL[k]}: ${inrS(v)}`).join('<br>') + `<br><span class="muted">charges ${inr(o.ch)}</span>` + (ids.length > 1 ? '<br>' + Object.entries(o.acc).map(([a, v]) => `<span class="dot" style="background:var(${accColor(a)})"></span>${esc(accName(a))}: ${inrS(v)}`).join('<br>') : ''); }, { lab: d => +d.slice(8), label: 'F&O P&L by day' });
-  else h += `<div class="empty">No F&amp;O days recorded this month</div>`;
+  else if (!srcNote.length) h += `<div class="empty">No F&amp;O days recorded this month</div>`;
   // segments
   const segs = Object.entries(r.segs).filter(([, v]) => Math.abs(v) >= 1);
   if (segs.length) h += `<div class="grid two" style="margin-top:10px"><div><h3>F&amp;O by segment</h3><table><tbody>${segs.map(([k, v]) => `<tr><td>${SEGL[k] || esc(k)}</td><td class="num ${cls(v)}">${inrS(v)}</td></tr>`).join('')}<tr><td class="muted">Charges</td><td class="num">−${inr(r.charges)}</td></tr><tr><td><b>Net</b></td><td class="num ${cls(r.fno)}"><b>${inrS(r.fno)}</b></td></tr></tbody></table></div>`;
