@@ -119,6 +119,7 @@ nav.tabs button.on{color:var(--accent)}
 pre.code{background:var(--surface-2);padding:10px 12px;border-radius:10px;overflow:auto;font-size:12.5px;line-height:1.5}
 .method p,.method li{font-size:14px;line-height:1.6}
 @media (max-width:560px){ .kpi .val{font-size:18px} h2{font-size:21px} table{font-size:13px} th,td{padding:7px 5px} }
+.syncbar{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
 .acctabs{max-width:1040px;margin:0 auto;padding:2px 16px 10px;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none}
 .acctabs::-webkit-scrollbar{display:none}
 .acctabs button,.chips button{font:inherit;font-size:14px;font-weight:600;border:1px solid var(--border);background:var(--surface);color:var(--text-2);border-radius:999px;padding:7px 14px;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:7px}
@@ -1045,7 +1046,7 @@ function buildImport() {
   I.out = out;
 }
 function dImport() {
-  let h = `<div class="card"><h3>Import a file</h3>
+  let h = syncCard() + `<div class="card"><h3>Import a file</h3>
    <form class="form" onsubmit="return false"><label>Into account<select id="impAcc">${accOpts(IMP ? IMP.acc : defAcc())}</select></label>
    <label>File (.csv or bot .json)<input type="file" id="impFile" accept=".csv,.json,.txt,text/csv,application/json"></label></form>
    <p class="small muted" style="margin-top:10px">Files are read in this browser only. Zerodha files that work: <b>Console → Funds → Statement</b> (ledger, for money in/out), <b>Console → Reports → P&amp;L</b> (one month at a time; F&amp;O and equity), <b>Console → Reports → Tradebook</b> (stocks and Coin funds), <b>Kite → Holdings → Download</b>, Coin holdings, the bot trade logs (<code>*_trades.json</code>), and the sync file from <code>tools/zerodha_sync.py</code> (all accounts' holdings, funds and positions in one go).</p></div>`;
@@ -1110,10 +1111,12 @@ function rebuildTB(acc) {
   }
   for (const k in out) { const [date, seg, sym] = k.split('|'); S.pnl.push({ id: uid(), acc, date, seg, amt: Math.round(out[k] * 100) / 100, charges: 0, src: 'tradebook', note: 'FIFO ' + sym, batch: 'tb' }); }
 }
-function commitImport() {
+function commitImport(msg) {
   const I = IMP, o = I.out, bid = uid(); let count = 0;
   for (const a of o.newAccs || []) if (!S.accounts.some(x => x.id === a.id)) S.accounts.push(a);
   for (const [id, cid] of o.setRef || []) { const a = S.accounts.find(x => x.id === id); if (a) a.ref = cid; }
+  if (I.sync) { const had = Object.keys((S.feed || {}).acc || {});
+    S.settings.sync = { gen: I.sync.generated || I.sync.asof, name: I.name, skip: [...new Set([...((S.settings.sync || {}).skip || []).filter(c => !I.amap[c]), ...Object.keys(I.amap).filter(c => I.amap[c] === 'skip')])], missing: had.filter(id => !o.replace.includes(id)) }; }
   if (o.feed) { S.feed = S.feed || {}; S.feed.asof = o.feed.asof; if (o.feed.bench) S.feed.bench = o.feed.bench; S.feed.acc = Object.assign(S.feed.acc || {}, o.feed.acc); }
   if (o.replace) { const kill = new Set(o.replace); S.holdings = S.holdings.filter(h => !kill.has(h.acc)); S.positions = S.positions.filter(h => !kill.has(h.acc)); }
   const accs = new Set([...o.flows, ...o.pnl, ...o.holdings, ...o.positions, ...o.txns, ...o.vals, ...o.marks].map(x => x.acc));
@@ -1124,7 +1127,7 @@ function commitImport() {
   for (const k of ['flows', 'pnl', 'holdings', 'positions', 'txns', 'vals', 'marks']) for (const x of o[k]) { S[k].push({ id: uid(), batch: bid, ...x }); count++; }
   if (o.txns.length) for (const a of accs) rebuildTB(a);
   S.batches.push({ id: bid, at: today(), label: I.name, kind: I.kind, kindL: KINDS[I.kind].label, acc: accs.size === 1 ? [...accs][0] : null, count });
-  save(); IMP = null; toast(`Imported ${count} rows`); render();
+  save(); IMP = null; toast(msg || `Imported ${count} rows`); render();
 }
 async function readImport(file) {
   const text = await file.text(); const acc = $('#impAcc').value;
@@ -1144,6 +1147,76 @@ async function readImport(file) {
     IMP = { name: file.name, acc, rows, hdr, head, hk, kind, map: autoMap(kind, hk), month: guessMonth(rows, file.name), charges: findCharges(rows, hdr), useCh: true, htype: 'auto' };
   }
   buildImport(); render();
+}
+
+/* ================= sync folder: loads the newest sync file by itself ================= */
+/* You pick the folder once. The browser keeps a read-only link to it on this device (IndexedDB); nothing is uploaded. */
+const CANDIR = 'showDirectoryPicker' in window, SYNCRE = /^zerodha-sync-\d{4}-\d{2}-\d{2}\.json$/;
+let DIR = null, DIRST = '', DIRMSG = '', SYNCING = false, STALE = false;
+function kv(mode, fn) {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('pfdash', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onerror = () => rej(r.error);
+    r.onsuccess = () => { const db = r.result, tx = db.transaction('kv', mode), q = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => { db.close(); res(q.result); }; tx.onerror = tx.onabort = () => { db.close(); rej(tx.error); }; };
+  });
+}
+function setDir(st, msg = '') { if (DIRST === st && DIRMSG === msg) return; DIRST = st; DIRMSG = msg; if (TAB !== 'data' || DSUB === 'import') render(); }
+async function pickDir() {
+  let h; try { h = await window.showDirectoryPicker({ id: 'pfsync', mode: 'read' }); } catch (e) { if (e.name !== 'AbortError') toast('Could not open that folder: ' + e.message); return; }
+  DIR = h; DIRST = ''; try { await kv('readwrite', o => o.put(h, 'dir')); } catch (e) { toast('Connected for now, but this browser could not remember the folder'); }
+  await loadFromFolder(true);
+}
+async function dropDir() { DIR = null; DIRST = DIRMSG = ''; try { await kv('readwrite', o => o.delete('dir')); } catch (e) { /* nothing stored */ } }
+async function startSync() {
+  if (!CANDIR) return;
+  if (!DIR) try { DIR = await kv('readonly', o => o.get('dir')) || null; } catch (e) { DIR = null; }
+  await loadFromFolder(false);
+}
+/* byUser: a button was pressed, so the browser may ask for permission and the same file may be loaded again */
+async function loadFromFolder(byUser) {
+  if (!DIR || !S || SYNCING) return; SYNCING = true;
+  try {
+    let p = await DIR.queryPermission({ mode: 'read' });
+    if (p !== 'granted' && byUser) p = await DIR.requestPermission({ mode: 'read' });
+    if (p !== 'granted') { setDir('ask'); return; }
+    let best = null; for await (const h of DIR.values()) if (h.kind === 'file' && SYNCRE.test(h.name) && (!best || h.name > best.name)) best = h;
+    if (!best) { setDir('err', 'There is no zerodha-sync file in this folder.'); return; }
+    let j; try { j = JSON.parse(await (await best.getFile()).text()); } catch (e) { j = null; }
+    if (!j || j.format !== 'pfdash-zerodha-sync' || !Array.isArray(j.accounts)) { setDir('err', best.name + ' could not be read. It may still be being written.'); return; }
+    setDir('ok'); applySync(j, best.name, byUser);
+  } catch (e) { setDir('err', e.name === 'NotFoundError' ? 'The folder was moved or deleted. Choose it again.' : e.message); }
+  finally { SYNCING = false; }
+}
+function applySync(j, name, byUser) {
+  const st = S.settings.sync || {}, gen = j.generated || j.asof;
+  if (!byUser) {
+    if (TAB === 'data' || IMP || STALE) return; /* don't interrupt typing, or save over changes made in another tab */
+    const seen = st.seen || st.gen; if (seen ? gen <= seen : ((S.feed || {}).asof || '') > j.asof) return;
+  }
+  const amap = {}, used = new Set(); let check = !j.accounts.length;
+  for (const a of j.accounts) {
+    const c = String(a.client_id || ''), id = accByCid(c);
+    if (!id) { const skip = (st.skip || []).includes(c); amap[c] = skip ? 'skip' : 'new'; if (!skip && S.accounts.length) check = true; continue; }
+    amap[c] = id; if (used.has(id)) check = true; used.add(id);
+    if (!(a.holdings || []).length && S.holdings.some(h => h.acc === id)) check = true; /* everything gone: look before replacing */
+  }
+  IMP = { name, acc: defAcc(), kind: 'kitesync', json: [], sync: j, amap, map: {}, auto: true }; buildImport();
+  if (check) { TAB = 'data'; DSUB = 'import'; render(); toast('Please check this sync file before importing it'); return; }
+  commitImport(`Loaded the sync of ${dL(pdate(j.asof) || today())}`);
+}
+function syncBanner() {
+  if (DIR && DIRST === 'ask') return `<div class="note warn syncbar"><span>Your browser needs your OK to read the sync folder again.</span><button class="btn primary" data-act="syncnow">Allow and load</button></div>`;
+  if (DIR && DIRST === 'err') return `<div class="note warn">Automatic loading: ${esc(DIRMSG)}</div>`;
+  const miss = ((S.settings.sync || {}).missing || []).filter(id => S.accounts.some(a => a.id === id));
+  return miss.length ? `<div class="note warn">The last sync file had no data for <b>${miss.map(id => esc(accName(id))).join(', ')}</b>, so older figures are shown there. The usual cause is that account's morning login failing.</div>` : '';
+}
+function syncCard() {
+  if (!CANDIR) return '<div class="note">Automatic loading works in Chrome or Edge on a computer. On this device, import the sync file below.</div>';
+  const st = S.settings.sync;
+  return `<div class="card"><h3>Load the weekly sync automatically</h3>${DIR
+    ? `<p>Connected to the folder <b>${esc(DIR.name)}</b>. The newest sync file loads whenever you open the dashboard.</p>${DIRST === 'err' ? `<div class="note warn">${esc(DIRMSG)}</div>` : ''}${st && st.name ? `<p class="small muted">Last loaded: ${esc(st.name)}, made ${esc(String(st.gen).replace('T', ' at ').slice(0, 19))}</p>` : ''}
+      <div class="row"><button class="btn primary" data-act="syncnow">${DIRST === 'ask' ? 'Allow and load' : 'Load newest now'}</button><button class="btn" data-act="syncpick">Choose another folder</button><button class="btn" data-act="syncoff">Disconnect</button></div>`
+    : `<p>Choose the folder your weekly sync saves to. After that, the newest file loads by itself whenever you open the dashboard. The page can only read the folder, and nothing is uploaded.</p><div class="row"><button class="btn primary" data-act="syncpick">Choose sync folder</button></div>`}</div>`;
 }
 
 /* ================= demo / worked example ================= */
@@ -1208,7 +1281,7 @@ function render() {
   document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === TAB));
   let C = null; try { C = S.accounts.length ? compute(scopeIds()) : null; } catch (e) { console.error(e); }
   const v = $('#view');
-  try { v.innerHTML = ({ returns: renderReturns, home: renderHome, monthly: renderMonthly, fo: renderFO, invest: renderInvest, data: renderData })[TAB](C); }
+  try { v.innerHTML = (TAB === 'data' ? '' : syncBanner()) + ({ returns: renderReturns, home: renderHome, monthly: renderMonthly, fo: renderFO, invest: renderInvest, data: renderData })[TAB](C); }
   catch (e) { console.error(e); v.innerHTML = `<div class="card note warn">Something went wrong showing this page: ${esc(e.message)}</div>`; }
   window.__C = C;
 }
@@ -1218,7 +1291,7 @@ document.addEventListener('submit', async e => {
   if (k === 'unlock') {
     try { const o = JSON.parse(localStorage.getItem(KEY)); SALT = unb64(o.salt); const key = await deriveKey(d.pin, SALT);
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, key, unb64(o.ct));
-      S = norm(JSON.parse(new TextDecoder().decode(pt))); CKEY = key; $('#lock').hidden = true; MSCOPE = S.settings.scope || 'all'; render();
+      S = norm(JSON.parse(new TextDecoder().decode(pt))); CKEY = key; $('#lock').hidden = true; MSCOPE = S.settings.scope || 'all'; render(); startSync();
     } catch (err) { $('#lockMsg').textContent = 'Wrong PIN'; }
     return;
   }
@@ -1283,7 +1356,10 @@ document.addEventListener('click', e => {
   if (a === 'rser') { const k = b.dataset.s; RSER[k] = !RSER[k]; if (!Object.values(RSER).some(Boolean)) RSER[k] = true; render(); return; }
   if (a === 'rmonth') { if (b.dataset.m) { RMONTH = b.dataset.m; if (TAB !== 'returns') TAB = 'returns'; render(); } return; }
   if (a === 'impgo') commitImport();
-  if (a === 'impcancel') { IMP = null; render(); }
+  if (a === 'syncpick') pickDir();
+  if (a === 'syncnow') loadFromFolder(true);
+  if (a === 'syncoff') dropDir().then(() => { render(); toast('Folder disconnected. Your data stays here.'); });
+  if (a === 'impcancel') { if (IMP && IMP.auto) { S.settings.sync = { ...S.settings.sync, seen: IMP.sync.generated || IMP.sync.asof }; save(); } IMP = null; render(); }
   if (a === 'tpl') download(b.dataset.k + '.csv', TEMPLATES[b.dataset.k]);
   if (a === 'backup') download('portfolio-backup-' + today() + '.json', JSON.stringify(S, null, 1), 'application/json');
   if (a === 'exp-monthly') { const C = compute(scopeIds()); if (!C) return toast('Nothing to export');
@@ -1291,7 +1367,7 @@ document.addEventListener('click', e => {
   if (a === 'exp-ledger') { const ids = scopeIds();
     download('ledger-' + today() + '.csv', toCSV([['date', 'account', 'kind', 'segment', 'amount', 'charges', 'source', 'note'], ...[...S.flows.filter(x => ids.includes(x.acc)).map(x => [x.date, accName(x.acc), x.amt > 0 ? 'money in' : 'money out', '', x.amt, '', x.src || '', x.note || '']), ...S.pnl.filter(x => ids.includes(x.acc)).map(x => [x.date, accName(x.acc), 'pnl', x.seg, x.amt, x.charges || 0, x.src, x.note || ''])].sort((p, q) => p[0].localeCompare(q[0]))])); }
   if (a === 'exp-hold') { const ids = scopeIds(); download('holdings-' + today() + '.csv', toCSV([['account', 'type', 'symbol', 'qty', 'avg_cost', 'ltp', 'buy_date', 'invested', 'value'], ...S.holdings.filter(x => ids.includes(x.acc)).map(x => [accName(x.acc), x.type, x.sym, x.qty, x.avg, x.ltp, x.buydate || '', r2(x.qty * x.avg), r2(x.qty * x.ltp)])])); }
-  if (a === 'wipe') { if (!confirm('Erase ALL portfolio data in this browser? This cannot be undone.')) return; localStorage.removeItem(KEY); CKEY = null; S = blank(); IMP = null; render(); toast('Erased'); }
+  if (a === 'wipe') { if (!confirm('Erase ALL portfolio data in this browser? This cannot be undone.')) return; localStorage.removeItem(KEY); dropDir(); CKEY = null; S = blank(); IMP = null; render(); toast('Erased'); }
   if (a === 'lock') location.reload();
   if (a === 'unpin') { if (!confirm('Turn off the PIN? Data on this device will be stored unencrypted.')) return; CKEY = null; SALT = null; save(); render(); toast('PIN lock is off'); }
 });
@@ -1328,8 +1404,10 @@ addEventListener('scroll', () => tip.hidden = true, { passive: true });
   const raw = localStorage.getItem(KEY); let o = null;
   try { o = raw ? JSON.parse(raw) : null; } catch (e) { o = null; }
   if (o && o.enc) { $('#lock').hidden = false; setTimeout(() => $('#lock input').focus(), 50); return; }
-  S = norm(o || blank()); MSCOPE = S.settings.scope || 'all'; render();
+  S = norm(o || blank()); MSCOPE = S.settings.scope || 'all'; render(); startSync();
 })();
+addEventListener('storage', e => { if (e.key === KEY || e.key === null) STALE = true; });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S && DIR) loadFromFolder(false); });
 if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
 </script>
 </body>

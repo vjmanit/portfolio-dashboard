@@ -60,6 +60,12 @@ Import that file under **Data → Import**:
 - The first time, choose which dashboard account each Kite client ID belongs to. The app then remembers the ID.
 - Every later sync replaces those accounts' holdings and open positions.
 
+**Load it automatically (Chrome or Edge on a computer).** On **Data → Import**, press **Choose sync folder** and pick the folder the sync writes to. From then on the newest `zerodha-sync-*.json` loads whenever you open the dashboard or come back to its tab.
+- The page gets read-only access to that folder, and nothing is uploaded. The browser may ask you to allow access again from time to time.
+- A file with an account the dashboard doesn't know, or with no holdings for an account that had some, opens the normal import screen for you to check first.
+- If an account is missing from the file, its older figures stay and a notice says so.
+- Phones and other browsers don't support this; import the file by hand there.
+
 **Returns page (monthly F&O and equity against NIFTY 50).** Add these options to fill it:
 - `--history`: month-end prices of stocks/ETFs and NIFTY 50 for the last 14 months (Kite).
 - `--pnl-history <file>`: a bot server's nightly F&O P&L file, read as daily F&O P&L (default `~/claude/trade_executor/data/pnl_history.json`).
